@@ -257,7 +257,7 @@ impl DeviceBackup {
 }
 
 /// User slots of type `kind`.
-fn slot_count(kind: ChunkType) -> u16 {
+pub(super) fn slot_count(kind: ChunkType) -> u16 {
     user_memory(kind).map_or(0, |m| m.slot_count)
 }
 

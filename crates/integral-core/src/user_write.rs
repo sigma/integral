@@ -16,7 +16,7 @@ const WRITE_REQUEST_ADDR: Address = Address::new(0x0F, 0x00, 0x10, 0x00);
 /// Address of the "write started" reply.
 const WRITE_STARTED_ADDR: Address = Address::new(0x0F, 0x00, 0x10, 0x01);
 /// Address of the "write finished" reply.
-const WRITE_FINISHED_ADDR: Address = Address::new(0x0F, 0x00, 0x10, 0x02);
+pub(crate) const WRITE_FINISHED_ADDR: Address = Address::new(0x0F, 0x00, 0x10, 0x02);
 /// Source byte selecting the Studio Set instead of a part.
 const STUDIO_SET_SOURCE: u8 = 0x7F;
 

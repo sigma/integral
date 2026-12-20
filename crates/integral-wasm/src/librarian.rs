@@ -1,11 +1,11 @@
 //! WASM bindings for the Librarian: Packs, import plans and the export,
-//! import and full backup machines.
+//! import, full backup and restore machines.
 //!
 //! Types cross the boundary as their CLI name (`"sn-synth"`, ...). Plain
 //! data crosses as JS objects typed by the TypeScript section below; the
 //! Pack, the plan and the machines stay in Rust behind handles. The host
-//! drives a machine as `integral_core::librarian::{backup, export, import}`
-//! describe: it sends what `nextAction` asks for and feeds DT1s back.
+//! drives a machine as `integral_core::librarian::{backup, export, import,
+//! restore}` describe: it sends what `nextAction` asks for and feeds DT1s back.
 
 use integral_core::address::Address;
 use integral_core::catalog::CatalogEntry;
@@ -17,6 +17,9 @@ use integral_core::librarian::foreign::{PackFormat, PackRead, lossy_count};
 use integral_core::librarian::import::{ImportAction, PackImport};
 use integral_core::librarian::pack::{Pack, ToneRef};
 use integral_core::librarian::plan::{self, ImportPlan, Origin};
+use integral_core::librarian::restore::{
+    self, BackupRestore, RestoreAction, RestoreCount, RestoreReport,
+};
 use integral_core::svd::ChunkType;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -70,6 +73,18 @@ export interface ExportProgress {
 }
 /** How many User slots of type `kind` a backup has read. */
 export interface BackupProgress { kind: string; read: number; total: number }
+/** What restoring a backup will do. */
+export interface RestorePlan {
+  /** User slots of each type it overwrites. */
+  counts: { kind: string; slots: number }[];
+  /** Set when the backup's Expansion slots differ from the loaded ones. */
+  warning?: string;
+}
+/**
+ * How many User slots of type `kind` a restore has sent. None is committed
+ * before the restore is done.
+ */
+export interface RestoreProgress { kind: string; sent: number; total: number }
 export type ImportStatus =
   "pending" | "storing" | "stored" | "loaded" | "failed" | "excluded";
 "#;
@@ -106,6 +121,12 @@ extern "C" {
     /// `BackupProgress[]`.
     #[wasm_bindgen(typescript_type = "BackupProgress[]")]
     pub type BackupProgressList;
+    /// `RestorePlan`.
+    #[wasm_bindgen(typescript_type = "RestorePlan")]
+    pub type RestorePlanInfo;
+    /// `RestoreProgress[]`.
+    #[wasm_bindgen(typescript_type = "RestoreProgress[]")]
+    pub type RestoreProgressList;
     /// `ImportStatus[]`.
     #[wasm_bindgen(typescript_type = "ImportStatus[]")]
     pub type ImportStatuses;
@@ -263,6 +284,14 @@ struct WarningInfo {
     message: String,
 }
 
+/// The Expansion slots of values A–D, if known.
+fn loaded_slots(values: Option<Vec<u8>>) -> Result<Option<ExpansionSlots>, JsError> {
+    values
+        .map(|v| ExpansionSlots::from_values(&v))
+        .transpose()
+        .map_err(js_err)
+}
+
 /// Plan importing `pack`. `slot_names` are the catalog names of the User
 /// banks of its types (a slot missing from them counts as taken);
 /// `loaded` the Expansion slot values A–D, or `undefined` when unknown.
@@ -282,10 +311,7 @@ pub fn plan_import(
             name: n.name,
         })
         .collect();
-    let loaded = loaded
-        .map(|v| ExpansionSlots::from_values(&v))
-        .transpose()
-        .map_err(js_err)?;
+    let loaded = loaded_slots(loaded)?;
     Ok(WasmImportPlan {
         inner: plan::plan_read(&pack.read, pack.origin, &names, loaded.as_ref()),
     })
@@ -394,8 +420,8 @@ impl WasmImportPlan {
 // Machines
 // ---------------------------------------------------------------------------
 
-/// What the host should do next for a running export, import, backup or
-/// `Initialization`.
+/// What the host should do next for a running export, import, backup, restore
+/// or `Initialization`.
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibrarianActionKind {
@@ -413,7 +439,7 @@ pub enum LibrarianActionKind {
     Done,
 }
 
-/// One step of a running export, import or backup.
+/// One step of a running export, import, backup or restore.
 #[wasm_bindgen]
 pub struct LibrarianAction {
     /// What to do.
@@ -652,6 +678,111 @@ impl WasmDeviceBackup {
     }
 }
 
+#[derive(Serialize)]
+struct RestorePlanData {
+    counts: Vec<RestoreCount>,
+    warning: Option<String>,
+}
+
+/// Plan restoring `backup`. `loaded` holds the Expansion slot values A–D, or
+/// `undefined` when unknown.
+#[wasm_bindgen(js_name = planRestore)]
+pub fn plan_restore(
+    backup: &WasmBackup,
+    loaded: Option<Vec<u8>>,
+) -> Result<RestorePlanInfo, JsError> {
+    let plan = restore::plan_restore(&backup.inner, loaded_slots(loaded)?.as_ref());
+    to_js(&RestorePlanData {
+        counts: plan.counts,
+        warning: plan.warning.map(|w| w.to_string()),
+    })
+}
+
+/// Writes a full backup back to the device, every slot where it came from.
+#[wasm_bindgen(js_name = BackupRestore)]
+pub struct WasmBackupRestore {
+    inner: BackupRestore,
+    report: Option<RestoreReport>,
+}
+
+#[wasm_bindgen(js_class = BackupRestore)]
+impl WasmBackupRestore {
+    /// Prepare restoring `backup`, borrowing Part `part` (0-indexed) for the
+    /// commit. System Common is sent only with `system_common`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        device_id: u8,
+        backup: &WasmBackup,
+        part: u8,
+        system_common: bool,
+    ) -> Result<WasmBackupRestore, JsError> {
+        Ok(Self {
+            inner: BackupRestore::new(device_id, &backup.inner, part, system_common)
+                .map_err(js_err)?,
+            report: None,
+        })
+    }
+
+    /// The next step. On `Done`, refresh mixer state: the Temporary areas
+    /// changed, and System Common if it was sent.
+    #[wasm_bindgen(js_name = nextAction)]
+    pub fn next_action(&mut self) -> LibrarianAction {
+        match self.inner.next_action() {
+            RestoreAction::Read(bytes) => {
+                LibrarianAction::with_bytes(LibrarianActionKind::Read, bytes)
+            }
+            RestoreAction::Send(bytes) => {
+                LibrarianAction::with_bytes(LibrarianActionKind::Send, bytes)
+            }
+            RestoreAction::Wait => LibrarianAction::new(LibrarianActionKind::Wait),
+            RestoreAction::AwaitWrite { timeout_ms } => LibrarianAction::await_write(timeout_ms),
+            RestoreAction::Done(report) => {
+                let error = report.error.as_ref().map(ToString::to_string);
+                self.report = Some(report);
+                LibrarianAction::done(error)
+            }
+        }
+    }
+
+    /// What to tell the user once `nextAction` returned `Done`: System Common,
+    /// if it was sent, lasts until power-off.
+    pub fn notice(&self) -> Option<String> {
+        self.report.as_ref()?.notice().map(Into::into)
+    }
+
+    /// Feed an incoming DT1. Returns true if it belonged to the read in
+    /// flight.
+    #[wasm_bindgen(js_name = onRead)]
+    pub fn on_read(&mut self, addr: &[u8], data: &[u8]) -> bool {
+        address(addr).is_some_and(|a| self.inner.on_read(&a, data))
+    }
+
+    /// Feed an incoming DT1 while awaiting the commit. Returns true if it was
+    /// the awaited "write finished".
+    #[wasm_bindgen(js_name = onWriteReply)]
+    pub fn on_write_reply(&mut self, addr: &[u8], data: &[u8]) -> bool {
+        address(addr).is_some_and(|a| self.inner.on_write_reply(&a, data))
+    }
+
+    /// The timeout elapsed: fail the read in flight, or send the unconfirmed
+    /// write request again while it has tries left.
+    #[wasm_bindgen(js_name = onTimeout)]
+    pub fn on_timeout(&mut self) {
+        self.inner.on_timeout();
+    }
+
+    /// How far each type's slots are. Tones are sent before Studio Sets.
+    pub fn progress(&self) -> Result<RestoreProgressList, JsError> {
+        to_js(&self.inner.progress())
+    }
+
+    /// Stop without committing, once the slot being sent is whole. Once the
+    /// commit started, there is nothing left to cancel.
+    pub fn cancel(&mut self) {
+        self.inner.cancel();
+    }
+}
+
 /// Stores a Pack into User memory as an import plan says.
 #[wasm_bindgen(js_name = PackImport)]
 pub struct WasmPackImport {
@@ -750,6 +881,7 @@ mod tests {
     use serde_json::{from_str, json, to_value};
 
     use super::*;
+    use integral_core::librarian::restore::RestoreProgress;
 
     /// The JSON shapes the TypeScript section declares.
     #[test]
@@ -790,6 +922,26 @@ mod tests {
         assert_eq!(
             to_value(DeviceBackup::new(0x10).progress()[0]).unwrap(),
             json!({"kind": "studio-set", "read": 0, "total": 64})
+        );
+        assert_eq!(
+            to_value(RestoreProgress {
+                kind: ChunkType::StudioSet,
+                sent: 0,
+                total: 64
+            })
+            .unwrap(),
+            json!({"kind": "studio-set", "sent": 0, "total": 64})
+        );
+        assert_eq!(
+            to_value(RestorePlanData {
+                counts: vec![RestoreCount {
+                    kind: ChunkType::StudioSet,
+                    slots: 64
+                }],
+                warning: Some("differs".into()),
+            })
+            .unwrap(),
+            json!({"counts": [{"kind": "studio-set", "slots": 64}], "warning": "differs"})
         );
     }
 }

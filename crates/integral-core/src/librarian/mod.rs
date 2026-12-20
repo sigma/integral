@@ -7,3 +7,4 @@ pub mod import;
 pub mod pack;
 pub mod plan;
 pub mod reader;
+pub mod restore;

@@ -88,6 +88,10 @@ Names below are the JS names that `wasm-bindgen` exports.
     like `PackExport`. Its `backup` method returns a `Backup` (Rust
     `WasmBackup`) once done: a handle that shows `systemCommon` and
     `expansionSlots`; the slots' entries stay in Rust.
+  - `planRestore` returns a `RestorePlan`: slots per type and the Expansion
+    warning. `BackupRestore` (Rust `WasmBackupRestore`) writes a `Backup`
+    back, driven like `PackImport`; `notice` says what to tell the user once
+    done.
   - The file also carries a TypeScript custom section.
 - `initialize.rs`: `Initialization` (Rust `WasmInitialization`) sends one
   Init, built with `studioSet`, `soundCtrl`, `part`, `tone` or `partial`
@@ -130,7 +134,7 @@ Names below are the JS names that `wasm-bindgen` exports.
 - An Expansion load holds the send queue until it finishes.
 - `WasmInitialization` resets a Temporary area and announces none of its
   values: JS reads the area back after `Done`.
-- `WasmPackImport` writes User memory and the Temporary areas through the
+- `WasmPackImport` and `WasmBackupRestore` write User memory and the Temporary areas through the
   device, so JS must refresh the mixer state after `Done`.
 - `WasmSequencer` keeps the play state and returns each due event only once.
 - No I/O or global state. All state lives in Rust handles that JS owns.

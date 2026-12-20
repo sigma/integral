@@ -45,6 +45,15 @@ state machine. The host sends its RQ1, DT1, Init and write requests through
     optional `ImportError`.
   - `WRITE_TIMEOUT_MS` is 5000, the wait for each write request.
     `COMMIT_TRIES` (6) bounds how many write requests a batch sends.
+- `restore.rs`: `BackupRestore` writes a `Backup` back, every slot to its own
+  User address, through `PackImport`'s batch store.
+  - `plan_restore` returns a `RestorePlan`: the slots per type, and a warning
+    when the Expansion slots differ.
+  - `RestoreAction` has the variants of `ImportAction`, with a
+    `RestoreReport` (an optional `RestoreError`, and whether System Common
+    was sent).
+  - Methods: `next_action`, `on_read`, `on_write_reply`, `on_timeout`,
+    `progress` (slots sent per type) and `cancel`.
 - `plan.rs`
   - `plan_import` and `plan_read` propose a `Placement` for each entry:
     `User(u16) | Temporary | Unplaced | Excluded`.
@@ -87,6 +96,12 @@ state machine. The host sends its RQ1, DT1, Init and write requests through
 - Cancel or failure stops between slots, and the snapshot is still restored.
   A write that was already requested is still awaited. Cancelling a batch
   finishes the entry being DT1'd and commits the entries written so far.
+- A restore overwrites every User slot and ignores the Free-slot rule, which
+  binds imports only. It refuses a `Backup` that lacks a slot. Cancelling it
+  finishes the slot being DT1'd and commits nothing, unlike an import.
+- A restore sends System Common only when asked, after the commit is
+  confirmed. It lasts until power-off. A restore never changes the Expansion
+  slots.
 - A plan whose only entry goes to Temporary loads that entry and stops: it
   takes no snapshot, sends no write, and restores nothing.
 - Slot placement:
@@ -104,8 +119,8 @@ state machine. The host sends its RQ1, DT1, Init and write requests through
 
 ## Side Effects
 
-- None in-process. When a host runs `PackImport`, it overwrites User memory
-  and briefly changes the Temporary areas, so the host should refresh mixer
+- None in-process. When a host runs `PackImport` or `BackupRestore`, it
+  overwrites User memory and briefly changes the Temporary areas, so the host should refresh mixer
   state afterwards. `PackExport`, `DeviceBackup` and
   `BlockReader` only read.
 
