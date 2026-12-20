@@ -3,9 +3,26 @@ import { registerSW } from "virtual:pwa-register";
 import css from "./PwaUpdateBanner.module.css";
 
 /**
+ * The plugin reloads the page when the new worker takes control of it, which
+ * never happens on a page without a controller (a first visit): reload that one
+ * here, once the new worker is active.
+ */
+async function reloadIfUncontrolled(): Promise<void> {
+  const workers = navigator.serviceWorker;
+  if (workers.controller) return;
+  const waiting = (await workers.getRegistration())?.waiting;
+  // None waiting: another tab has already applied the update.
+  if (!waiting) return window.location.reload();
+  waiting.addEventListener("statechange", () => {
+    if (waiting.state === "activated") window.location.reload();
+  });
+}
+
+/**
  * Mounted once, at the app root: registers the service worker and, when a new
  * deploy is waiting (prompt mode), offers to reload. Reload applies the update;
- * Dismiss keeps the session — the update applies on the next natural reload.
+ * Dismiss keeps the session: the update applies once every tab of the app is
+ * closed, and until then a plain reload keeps the old build and asks again.
  */
 export function PwaUpdateBanner() {
   const [ready, setReady] = useState(false);
@@ -30,7 +47,9 @@ export function PwaUpdateBanner() {
       New version available
       <button
         className={css.reload}
-        onClick={() => void update.current()}
+        onClick={() =>
+          void reloadIfUncontrolled().then(() => update.current())
+        }
         aria-label="Reload to update"
       >
         Reload
