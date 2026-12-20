@@ -72,6 +72,12 @@ Everything on the device at one moment: a Pack of every User slot, INIT ones
 included, with System Common and which Expansions are loaded.
 _Avoid_: Full export, dump
 
+**Restore**:
+Putting a Backup's every User slot back where it came from, whatever the slot
+holds now. Importing a Pack fills Free slots instead. System Common comes back
+only on request, and lasts until power-off.
+_Avoid_: Import (that is for a Pack), reload
+
 **Foreign patch**:
 A Patch or Rhythm Set dumped by another Roland synth (JV, XP or XV series)
 that the Librarian converts into a PCM Synth tone or a PCM Drum Kit. Importing

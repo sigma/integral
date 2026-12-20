@@ -486,6 +486,25 @@ impl PackImport {
         self.jobs.clear();
     }
 
+    /// Stop a batch without committing it: the entry being DT1'd is finished,
+    /// so no slot is left half-written in RAM, and every entry written so far
+    /// ends [`EntryStatus::Failed`]. Once committing, there is nothing left to
+    /// cancel.
+    pub(super) fn cancel_uncommitted(&mut self) {
+        if self.batch.take_if(|b| !b.committing).is_none() {
+            return;
+        }
+        self.error = Some(ImportError::Cancelled);
+        // Only the commit changes the Temporary areas: nothing to put back.
+        self.reader = None;
+        self.snapshot = None;
+        for status in &mut self.statuses {
+            if *status == EntryStatus::Storing {
+                *status = EntryStatus::Failed;
+            }
+        }
+    }
+
     /// The next step.
     pub fn next_action(&mut self) -> ImportAction {
         loop {
@@ -783,12 +802,12 @@ mod tests {
     use crate::initialize::{INIT_FINISHED_ADDR, INIT_STARTED_ADDR, INIT_TIMEOUT_MS};
     use crate::librarian::plan::{Origin, plan_import, plan_read};
     use crate::parse_helpers::encode_ascii_name;
+    use crate::user_write::WRITE_FINISHED_ADDR;
 
     const SET: ChunkType = ChunkType::StudioSet;
     const SNS: ChunkType = ChunkType::SnSynthTone;
     const PCMS: ChunkType = ChunkType::PcmSynthTone;
     const PART: u8 = 2;
-    const FINISHED: Address = Address::new(0x0F, 0x00, 0x10, 0x02);
     const STARTED: Address = Address::new(0x0F, 0x00, 0x10, 0x01);
 
     /// An entry of `kind` named `name`, every other byte `fill`.
@@ -971,7 +990,7 @@ mod tests {
                     let reply = [0, 0, 0, t.msb, t.lsb, t.pc, src];
                     assert!(!import.on_write_reply(&STARTED, &reply));
                     self.committed.extend(&self.user);
-                    assert!(import.on_write_reply(&FINISHED, &reply));
+                    assert!(import.on_write_reply(&WRITE_FINISHED_ADDR, &reply));
                 }
                 ImportAction::Wait => import.on_timeout(),
                 ImportAction::Done(report) => return Some(report),
