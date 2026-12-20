@@ -67,6 +67,11 @@ A User slot whose name is its type's INIT name. An import fills free slots
 first and never overwrites another slot without the user choosing it.
 _Avoid_: Empty slot (a slot always holds something)
 
+**Backup**:
+Everything on the device at one moment: a Pack of every User slot, INIT ones
+included, with System Common and which Expansions are loaded.
+_Avoid_: Full export, dump
+
 **Foreign patch**:
 A Patch or Rhythm Set dumped by another Roland synth (JV, XP or XV series)
 that the Librarian converts into a PCM Synth tone or a PCM Drum Kit. Importing

@@ -1,4 +1,4 @@
-//! Host-driven reader that fetches whole blocks with one RQ1 each.
+//! Host-driven reader that fetches whole blocks, one RQ1 at a time.
 //!
 //! The device can answer an RQ1 with several DT1 packets, and only covers
 //! whole parameters at addresses that exist (e.g. a 384-byte read at
@@ -9,8 +9,9 @@
 //! The reader does no I/O. The host sends [`BlockReader::next_request`],
 //! feeds every DT1 it receives to [`BlockReader::on_dt1`] while
 //! [`BlockReader::is_waiting`], and calls [`BlockReader::on_timeout`] when
-//! its timeout elapses first. Reading a block whole never splits a
-//! nibblized parameter, which the device would not answer.
+//! its timeout elapses first, or [`BlockReader::retry`] to ask again.
+//! Reading a block whole never splits a nibblized parameter, which the
+//! device would not answer.
 //!
 //! Reference: `docs/midi/99-undocumented.md` §2, "Read Notes".
 
@@ -50,6 +51,8 @@ struct Block {
     size: DataSize,
     data: Vec<u8>,
     filled: Vec<bool>,
+    /// How many times it was requested again.
+    retries: u8,
 }
 
 impl Block {
@@ -103,6 +106,7 @@ impl BlockReader {
                     size,
                     data: vec![0; len],
                     filled: vec![false; len],
+                    retries: 0,
                 }
             })
             .collect();
@@ -160,6 +164,25 @@ impl BlockReader {
     /// The host's timeout elapsed: stop waiting for the current block.
     pub fn on_timeout(&mut self) {
         self.in_flight = false;
+    }
+
+    /// The host's timeout elapsed: ask for the current block again, keeping
+    /// the bytes that arrived. Does nothing if no block awaits packets.
+    ///
+    /// # Errors
+    /// The block's address, once it was asked for again `max_retries` times.
+    pub fn retry(&mut self, max_retries: u8) -> Result<(), Address> {
+        if !self.is_waiting() {
+            return Ok(());
+        }
+        let block = &mut self.blocks[self.next - 1];
+        if block.retries >= max_retries {
+            return Err(block.address);
+        }
+        block.retries += 1;
+        self.next -= 1;
+        self.in_flight = false;
+        Ok(())
     }
 
     /// The outcome of every block, in request order. Blocks not requested

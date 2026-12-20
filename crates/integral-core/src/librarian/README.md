@@ -28,6 +28,13 @@ state machine. The host sends its RQ1, DT1, Init and write requests through
     and `auto_included`.
   - `ExportAction` is `Read(Vec<u8>) | Wait | Done(Result<Pack, ExportError>)`.
   - `EntryStatus` holds the result for each entry.
+- `backup.rs`: `DeviceBackup` reads the whole User memory into a `Backup`: a
+  `Pack` of every slot (INIT included), the raw System Common bytes and the
+  `ExpansionSlots`.
+  - Methods: `next_action`, `on_read`, `on_timeout`, `cancel` and `progress`
+    (slots read per type).
+  - `BackupAction` is `Read(Vec<u8>) | Wait | Done(Result<Backup, BackupError>)`.
+  - A block that times out is requested again, then fails the backup.
 - `import.rs`: `PackImport` stores a `Pack` into User slots, and `reinit`
   stores INIT data.
   - `ImportAction` is
@@ -46,8 +53,9 @@ state machine. The host sends its RQ1, DT1, Init and write requests through
     `unplaced`, `warnings`, `origin`, `effects`, `source`, `report` and
     `file_report`.
   - `Origin`, `Warning` and `PlanError` are the supporting types.
-- `reader.rs`: `BlockReader` fetches whole blocks with one RQ1 each.
-  - Methods: `next_request`, `on_dt1`, `on_timeout`, `is_waiting`,
+- `reader.rs`: `BlockReader` fetches whole blocks, one RQ1 at a
+  time.
+  - Methods: `next_request`, `on_dt1`, `on_timeout`, `retry`, `is_waiting`,
     `is_done` and `result`.
   - Each `BlockRead` holds a `BlockData`: `Complete`, `Gap { data, missing }`
     or `Timeout`.
@@ -98,7 +106,8 @@ state machine. The host sends its RQ1, DT1, Init and write requests through
 
 - None in-process. When a host runs `PackImport`, it overwrites User memory
   and briefly changes the Temporary areas, so the host should refresh mixer
-  state afterwards. `PackExport` and `BlockReader` only read.
+  state afterwards. `PackExport`, `DeviceBackup` and
+  `BlockReader` only read.
 
 ## Verification
 

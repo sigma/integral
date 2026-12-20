@@ -75,7 +75,7 @@ impl ExportSource {
 
     /// The blocks to read, as `(address, size)`, or `None` if the source
     /// names nothing on the device.
-    fn blocks(self) -> Option<Vec<(Address, DataSize)>> {
+    pub(super) fn blocks(self) -> Option<Vec<(Address, DataSize)>> {
         let (_, m) = memory(self.kind())?;
         let base = match self {
             Self::User { slot, .. } => m.user_address(slot)?,

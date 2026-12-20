@@ -1,16 +1,17 @@
-//! WASM bindings for the Librarian: Packs, import plans and the export and
-//! import machines.
+//! WASM bindings for the Librarian: Packs, import plans and the export,
+//! import and full backup machines.
 //!
 //! Types cross the boundary as their CLI name (`"sn-synth"`, ...). Plain
 //! data crosses as JS objects typed by the TypeScript section below; the
 //! Pack, the plan and the machines stay in Rust behind handles. The host
-//! drives a machine as `integral_core::librarian::{export, import}`
+//! drives a machine as `integral_core::librarian::{backup, export, import}`
 //! describe: it sends what `nextAction` asks for and feeds DT1s back.
 
 use integral_core::address::Address;
 use integral_core::catalog::CatalogEntry;
 use integral_core::device_spec::INTEGRA7;
 use integral_core::expansion_slots::ExpansionSlots;
+use integral_core::librarian::backup::{Backup, BackupAction, DeviceBackup};
 use integral_core::librarian::export::{self, ExportAction, ExportSource, PackExport};
 use integral_core::librarian::foreign::{PackFormat, PackRead, lossy_count};
 use integral_core::librarian::import::{ImportAction, PackImport};
@@ -67,6 +68,8 @@ export interface ExportProgress {
   source: ExportSource;
   status: "pending" | "reading" | "read" | "failed";
 }
+/** How many User slots of type `kind` a backup has read. */
+export interface BackupProgress { kind: string; read: number; total: number }
 export type ImportStatus =
   "pending" | "storing" | "stored" | "loaded" | "failed" | "excluded";
 "#;
@@ -100,6 +103,9 @@ extern "C" {
     /// `ExportProgress[]`.
     #[wasm_bindgen(typescript_type = "ExportProgress[]")]
     pub type ExportProgressList;
+    /// `BackupProgress[]`.
+    #[wasm_bindgen(typescript_type = "BackupProgress[]")]
+    pub type BackupProgressList;
     /// `ImportStatus[]`.
     #[wasm_bindgen(typescript_type = "ImportStatus[]")]
     pub type ImportStatuses;
@@ -388,7 +394,7 @@ impl WasmImportPlan {
 // Machines
 // ---------------------------------------------------------------------------
 
-/// What the host should do next for a running export, import or
+/// What the host should do next for a running export, import, backup or
 /// `Initialization`.
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,7 +413,7 @@ pub enum LibrarianActionKind {
     Done,
 }
 
-/// One step of a running export or import.
+/// One step of a running export, import or backup.
 #[wasm_bindgen]
 pub struct LibrarianAction {
     /// What to do.
@@ -560,6 +566,92 @@ impl WasmPackExport {
     }
 }
 
+/// Everything on the device: every User slot, System Common and the Expansion
+/// slots. The User slots' entries stay in Rust.
+#[wasm_bindgen(js_name = Backup)]
+pub struct WasmBackup {
+    inner: Backup,
+}
+
+#[wasm_bindgen(js_class = Backup)]
+impl WasmBackup {
+    /// The raw System Common bytes.
+    #[wasm_bindgen(getter, js_name = systemCommon)]
+    pub fn system_common(&self) -> Vec<u8> {
+        self.inner.system_common.to_vec()
+    }
+
+    /// The Expansion slot values A–D.
+    #[wasm_bindgen(getter, js_name = expansionSlots)]
+    pub fn expansion_slots(&self) -> Vec<u8> {
+        self.inner.expansion_slots.values().to_vec()
+    }
+}
+
+/// Reads a full backup from the device.
+#[wasm_bindgen(js_name = DeviceBackup)]
+pub struct WasmDeviceBackup {
+    inner: DeviceBackup,
+    backup: Option<Backup>,
+}
+
+#[wasm_bindgen(js_class = DeviceBackup)]
+impl WasmDeviceBackup {
+    /// Prepare a full backup.
+    #[wasm_bindgen(constructor)]
+    pub fn new(device_id: u8) -> Self {
+        Self {
+            inner: DeviceBackup::new(device_id),
+            backup: None,
+        }
+    }
+
+    /// The next step.
+    #[wasm_bindgen(js_name = nextAction)]
+    pub fn next_action(&mut self) -> LibrarianAction {
+        match self.inner.next_action() {
+            BackupAction::Read(bytes) => {
+                LibrarianAction::with_bytes(LibrarianActionKind::Read, bytes)
+            }
+            BackupAction::Wait => LibrarianAction::new(LibrarianActionKind::Wait),
+            BackupAction::Done(Ok(backup)) => {
+                self.backup = Some(backup);
+                LibrarianAction::done(None)
+            }
+            BackupAction::Done(Err(e)) => LibrarianAction::done(Some(e.to_string())),
+        }
+    }
+
+    /// The backup, once `nextAction` returned `Done` with no error.
+    pub fn backup(&self) -> Option<WasmBackup> {
+        self.backup.clone().map(|inner| WasmBackup { inner })
+    }
+
+    /// Feed an incoming DT1. Returns true if it belonged to the read in
+    /// flight.
+    #[wasm_bindgen(js_name = onRead)]
+    pub fn on_read(&mut self, addr: &[u8], data: &[u8]) -> bool {
+        address(addr).is_some_and(|a| self.inner.on_read(&a, data))
+    }
+
+    /// The reply timeout elapsed: ask for the current block again, or fail
+    /// once it has no retry left.
+    #[wasm_bindgen(js_name = onTimeout)]
+    pub fn on_timeout(&mut self) {
+        self.inner.on_timeout();
+    }
+
+    /// How far each type's slots are, in reading order.
+    pub fn progress(&self) -> Result<BackupProgressList, JsError> {
+        to_js(&self.inner.progress())
+    }
+
+    /// Stop the backup; late replies are ignored.
+    pub fn cancel(&mut self) {
+        self.inner.cancel();
+    }
+}
+
 /// Stores a Pack into User memory as an import plan says.
 #[wasm_bindgen(js_name = PackImport)]
 pub struct WasmPackImport {
@@ -694,6 +786,10 @@ mod tests {
         assert_eq!(
             to_value(export::EntryStatus::Reading).unwrap(),
             json!("reading")
+        );
+        assert_eq!(
+            to_value(DeviceBackup::new(0x10).progress()[0]).unwrap(),
+            json!({"kind": "studio-set", "read": 0, "total": 64})
         );
     }
 }
