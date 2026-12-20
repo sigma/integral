@@ -24,7 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Pinned: cache-nix-action cannot merge the store database Determinate Nix
+      # 3.25.0 creates. Drop both pins once this is fixed and released:
+      # https://github.com/nix-community/cache-nix-action/issues/372
       - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          source-tag: v3.24.5
 
       # One /nix snapshot of the dev shell, shared by both jobs. Only main saves
       # it (and purges the one it supersedes); pull requests restore it read-only,
@@ -92,7 +97,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Pinned: see the Rust job.
       - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          source-tag: v3.24.5
 
       # Same dev shell, same key as the Rust job: see there.
       - name: Restore Nix store
