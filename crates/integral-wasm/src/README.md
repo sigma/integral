@@ -84,6 +84,10 @@ Names below are the JS names that `wasm-bindgen` exports.
     `WasmPackImport`) are driven by `nextAction`,
     `onRead`, `onWriteReply`, `onTimeout`, `progress` and `cancel`.
     `nextAction` returns a `LibrarianAction`.
+  - `DeviceBackup` (Rust `WasmDeviceBackup`) reads a full backup, driven
+    like `PackExport`. Its `backup` method returns a `Backup` (Rust
+    `WasmBackup`) once done: a handle that shows `systemCommon` and
+    `expansionSlots`; the slots' entries stay in Rust.
   - The file also carries a TypeScript custom section.
 - `initialize.rs`: `Initialization` (Rust `WasmInitialization`) sends one
   Init, built with `studioSet`, `soundCtrl`, `part`, `tone` or `partial`

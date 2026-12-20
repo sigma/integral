@@ -69,7 +69,7 @@ const ECHO_SUPPRESS_MS: f64 = 150.0;
 const REPLY_TIMEOUT_MS: f64 = 2000.0;
 
 /// How many times an unanswered tracked read is sent again.
-const MAX_RETRIES: u8 = 2;
+pub(crate) const MAX_RETRIES: u8 = 2;
 
 // ---------------------------------------------------------------------------
 // Send queue
