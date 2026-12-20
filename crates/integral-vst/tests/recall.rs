@@ -128,7 +128,7 @@ impl Rig {
         let dir = TempDir::new();
         let service = TestService::start(&dir.socket());
         let memory = Memory::answer(&service.link);
-        let proxy = Proxy::start(dir.0.join("p.sock"), dir.socket());
+        let proxy = Proxy::start(dir.path().join("p.sock"), dir.socket());
         let instance = Arc::new(Instance::new(kind));
         if restored {
             instance.binding.set(Some(binding));

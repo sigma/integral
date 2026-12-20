@@ -5,45 +5,16 @@
 
 #![allow(dead_code, unused_imports)]
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+pub use integral_device_service::TempDir;
 use integral_device_service::{
-    Config, FakeLink, Running, SequentialSessionIds, Service, SocketServer, ensure_private_dir,
-    socket_path_in, spawn, user_temp_dir,
+    Config, FakeLink, Running, SequentialSessionIds, Service, SocketServer, spawn,
 };
 
 /// How long a test waits for something to happen.
 pub const WAIT: Duration = Duration::from_secs(5);
-
-/// A private directory in the user's temp directory (a short path: sockets
-/// are limited to about 100 bytes), removed on drop.
-pub struct TempDir(pub PathBuf);
-
-impl TempDir {
-    pub fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = user_temp_dir().expect("temp dir").join(format!(
-            "iv{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ));
-        ensure_private_dir(&dir).expect("private temp dir");
-        Self(dir)
-    }
-
-    pub fn socket(&self) -> PathBuf {
-        socket_path_in(&self.0)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 /// A service on a fake link, serving a socket.
 pub struct TestService {

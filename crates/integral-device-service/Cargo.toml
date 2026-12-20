@@ -30,7 +30,7 @@ libc = "0.2"
 rtrb = "0.3"
 
 [features]
-# FakeLink and SequentialSessionIds, for tests of this crate and its clients.
+# FakeLink, SequentialSessionIds and TempDir, for tests of this crate and its clients.
 test-util = []
 
 [dev-dependencies]

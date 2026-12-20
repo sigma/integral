@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 use integral_core::params::{self, STUDIO_SET_NAME, part};
 use integral_core::sysex;
 use integral_device_service::{
-    Config, FakeLink, Running, SequentialSessionIds, Service, SocketServer, ensure_private_dir,
-    socket_path_in, spawn,
+    Config, FakeLink, Running, SequentialSessionIds, Service, SocketServer, TempDir, spawn,
 };
 
 /// The device ID the service uses (and the fake device answers with).
@@ -18,29 +17,6 @@ const DEVICE_ID: u8 = 0x17;
 /// A different one, given to the CLI: the service must win.
 const CLI_DEVICE_ID: &str = "20";
 const WAIT: Duration = Duration::from_secs(10);
-
-/// A private socket directory of its own under the target directory,
-/// removed on drop.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("cli{}-{name}", std::process::id()));
-        ensure_private_dir(&dir).expect("private temp dir");
-        Self(dir)
-    }
-
-    fn socket(&self) -> PathBuf {
-        socket_path_in(&self.0)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// A service on a fake link, serving a socket.
 struct Fixture {
@@ -52,8 +28,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn start(name: &str) -> Self {
-        let dir = TempDir::new(name);
+    fn start() -> Self {
+        let dir = TempDir::new();
         let link = FakeLink::new();
         let config = Config {
             device_id: Some(DEVICE_ID),
@@ -126,7 +102,7 @@ fn finish(child: Child) -> (bool, String, String) {
 
 #[test]
 fn ping_is_answered_through_the_service() {
-    let fixture = Fixture::start("ping");
+    let fixture = Fixture::start();
     let child = fixture.integral(&["ping"]).spawn().expect("run integral");
 
     fixture.wait_sent(&sysex::identity_request());
@@ -145,7 +121,7 @@ fn ping_is_answered_through_the_service() {
 /// A fire-and-forget send is still on its way when the CLI exits.
 #[test]
 fn a_write_reaches_the_link_before_the_cli_exits() {
-    let fixture = Fixture::start("write");
+    let fixture = Fixture::start();
     let child = fixture
         .integral(&[
             "write",
@@ -169,7 +145,7 @@ fn a_write_reaches_the_link_before_the_cli_exits() {
 /// The service speaks to the device with its own ID, whatever the CLI says.
 #[test]
 fn a_read_is_answered_whatever_device_id_the_cli_gives() {
-    let fixture = Fixture::start("read");
+    let fixture = Fixture::start();
     let child = fixture
         .integral(&["raw-read", "--device-id", CLI_DEVICE_ID, "18000000", "16"])
         .spawn()
@@ -190,7 +166,7 @@ fn a_read_is_answered_whatever_device_id_the_cli_gives() {
 
 #[test]
 fn a_service_that_goes_away_mid_read_fails_the_read() {
-    let mut fixture = Fixture::start("gone");
+    let mut fixture = Fixture::start();
     let started = Instant::now();
     let child = fixture
         .integral(&[
@@ -216,7 +192,7 @@ fn a_service_that_goes_away_mid_read_fails_the_read() {
 
 #[test]
 fn no_service_at_the_socket_is_reported() {
-    let dir = TempDir::new("none");
+    let dir = TempDir::new();
     let (ok, _, stderr) = finish(
         integral(&dir.socket(), &["ping"])
             .spawn()
@@ -228,7 +204,7 @@ fn no_service_at_the_socket_is_reported() {
 
 #[test]
 fn commands_that_need_ports_refuse_the_service() {
-    let dir = TempDir::new("refuse");
+    let dir = TempDir::new();
     for args in [&["monitor"][..], &["bridge"][..]] {
         let (ok, _, stderr) = finish(integral(&dir.socket(), args).spawn().expect("run integral"));
         assert!(!ok, "{args:?} ran");
@@ -248,7 +224,7 @@ fn an_expansion_load_is_run_by_the_service() {
     use integral_core::expansion_load::{self, LOAD_DONE_ADDR, LOAD_STARTED_ADDR};
     use integral_core::expansion_slots::{self, ExpansionSlots, SLOT_READ_ADDR};
 
-    let fixture = Fixture::start("expansion");
+    let fixture = Fixture::start();
     let child = fixture
         .integral(&["expansion", "load", "--device-id", "17", "--yes", "A=OFF"])
         .spawn()
@@ -306,7 +282,7 @@ fn a_bare_service_option_leaves_the_command_alone() {
 /// rejecting it: the CLI must not wait out its timeout.
 #[test]
 fn a_link_that_goes_down_mid_read_fails_the_read() {
-    let fixture = Fixture::start("linkdown");
+    let fixture = Fixture::start();
     let started = Instant::now();
     let child = fixture
         .integral(&[
@@ -358,7 +334,7 @@ fn answer_part_settings_reads(fixture: &Fixture, part: u8, upper: u8) {
 
 #[test]
 fn part_show_reads_the_part_through_the_service() {
-    let fixture = Fixture::start("partshow");
+    let fixture = Fixture::start();
     let child = fixture
         .integral(&["part", "show", "16", "--device-id", "17"])
         .spawn()
@@ -384,7 +360,7 @@ fn part_show_reads_the_part_through_the_service() {
 fn part_set_writes_the_field_through_the_service() {
     use integral_core::part_settings::PartSetting;
 
-    let fixture = Fixture::start("partset");
+    let fixture = Fixture::start();
     let child = fixture
         .integral(&["part", "set", "16", "key-lower", "C4", "--device-id", "17"])
         .spawn()
@@ -404,7 +380,7 @@ fn part_set_writes_the_field_through_the_service() {
 fn part_set_takes_a_negative_value() {
     use integral_core::part_settings::PartSetting;
 
-    let fixture = Fixture::start("partneg");
+    let fixture = Fixture::start();
     let child = fixture
         .integral(&[
             "part",
@@ -462,7 +438,7 @@ fn system_show_reads_system_common_through_the_service() {
     use integral_core::address::SYSTEM_COMMON;
     use integral_core::system::{SYSTEM_COMMON_LEN, SYSTEM_COMMON_SIZE};
 
-    let fixture = Fixture::start("sysshow");
+    let fixture = Fixture::start();
     let child = fixture
         .integral(&["system", "show", "--device-id", CLI_DEVICE_ID])
         .spawn()
@@ -493,7 +469,7 @@ fn system_show_reads_system_common_through_the_service() {
 fn system_set_writes_the_field_and_says_it_lasts_until_power_off() {
     use integral_core::system::{SystemField, VOLATILE_NOTICE};
 
-    let fixture = Fixture::start("sysset");
+    let fixture = Fixture::start();
     let child = fixture
         .integral(&[
             "system",
@@ -516,7 +492,7 @@ fn system_set_writes_the_field_and_says_it_lasts_until_power_off() {
 
 #[test]
 fn system_set_refuses_an_unknown_field_before_any_send() {
-    let fixture = Fixture::start("sysbad");
+    let fixture = Fixture::start();
     let child = fixture
         // No --device-id: had a port opened, its Identity Request would show.
         .integral(&["system", "set", "master-volume", "1"])
@@ -542,7 +518,7 @@ fn studio_set_show_reads_through_the_service() {
     use integral_core::device_spec::MIDI_CHANNELS;
     use integral_core::params::{STUDIO_SET_CONTROL_SIZE, TONE_CONTROL_1_SOURCE, studio_set_midi};
 
-    let fixture = Fixture::start("ssshow");
+    let fixture = Fixture::start();
     let child = fixture
         .integral(&["studio-set", "show", "--device-id", "17"])
         .spawn()
@@ -583,7 +559,7 @@ fn studio_set_show_reads_through_the_service() {
 /// `studio-set set` sends the field's DT1, in its display form's raw value.
 #[test]
 fn studio_set_set_writes_through_the_service() {
-    let fixture = Fixture::start("ssset");
+    let fixture = Fixture::start();
     for (args, address, data) in [
         (["tempo", "96"], params::STUDIO_SET_TEMPO, &[0x06, 0x00][..]),
         (
@@ -610,7 +586,7 @@ fn studio_set_set_writes_through_the_service() {
 /// An unknown field fails before anything is sent.
 #[test]
 fn studio_set_set_refuses_an_unknown_field() {
-    let fixture = Fixture::start("ssbad");
+    let fixture = Fixture::start();
     let child = fixture
         .integral(&["studio-set", "set", "--device-id", "17", "tempi", "96"])
         .spawn()
