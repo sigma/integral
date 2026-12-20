@@ -79,6 +79,8 @@ mod socket;
 
 #[cfg(feature = "test-util")]
 mod fake;
+#[cfg(all(unix, feature = "test-util"))]
+mod test_dir;
 #[cfg(unix)]
 mod virtual_port;
 
@@ -110,6 +112,8 @@ pub use socket::{
     default_socket_path, ensure_private_dir, socket_dir_in, socket_path_in, socket_path_or_default,
     user_temp_dir,
 };
+#[cfg(all(unix, feature = "test-util"))]
+pub use test_dir::TempDir;
 #[cfg(unix)]
 pub use virtual_port::VirtualNotePort;
 pub use websocket::{MAX_CLIENTS, WebSocketServer};

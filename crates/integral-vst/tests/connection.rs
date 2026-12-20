@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use integral_core::host_params::{Binding, PluginKind};
-use integral_device_service::ensure_private_dir;
 use integral_vst::family::link::Connection;
 use integral_vst::family::{Instance, Status};
 
@@ -152,7 +151,6 @@ fn a_service_without_claim_makes_the_instance_report_it_incompatible() {
     use std::os::unix::net::UnixListener;
 
     let dir = TempDir::new();
-    ensure_private_dir(&dir.0).expect("dir");
     let listener = UnixListener::bind(dir.socket()).expect("bind");
     // A service from before Bind and Claim: it welcomes, and answers any
     // request it does not know as malformed.

@@ -286,13 +286,13 @@ fn refuse_service_at(path: &Path, allow: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::refuse_service_at;
+    use integral_device_service::TempDir;
     use std::os::unix::net::UnixListener;
 
     #[test]
     fn a_listening_socket_is_refused_unless_allowed_and_a_stale_one_is_not() {
-        let dir = std::env::temp_dir().join(format!("ph{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("s.sock");
+        let dir = TempDir::new();
+        let path = dir.socket();
         assert!(refuse_service_at(&path, false).is_ok(), "no socket");
         let listener = UnixListener::bind(&path).unwrap();
         let error = refuse_service_at(&path, false).unwrap_err().to_string();
@@ -300,6 +300,5 @@ mod tests {
         assert!(refuse_service_at(&path, true).is_ok());
         drop(listener);
         assert!(refuse_service_at(&path, false).is_ok(), "stale socket file");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

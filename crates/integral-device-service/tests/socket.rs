@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -22,39 +22,12 @@ use integral_device_service::protocol::{
 };
 use integral_device_service::{
     Client, ClientEvent, Config, Events, FakeLink, Running, SequentialSessionIds, Service,
-    SessionId, SocketServer, check_default_path_length, ensure_private_dir, socket_dir_in,
-    socket_path_in, spawn,
+    SessionId, SocketServer, TempDir, check_default_path_length, ensure_private_dir, socket_dir_in,
+    spawn,
 };
 
 const DEVICE_ID: u8 = 0x10;
 const WAIT: Duration = Duration::from_secs(5);
-
-/// A private directory of its own under the target directory, removed on
-/// drop.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-            "s{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ));
-        ensure_private_dir(&dir).expect("private temp dir");
-        Self(dir)
-    }
-
-    fn socket(&self) -> PathBuf {
-        socket_path_in(&self.0)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 /// A service on a fake link, serving a socket.
 struct Fixture {
@@ -604,7 +577,7 @@ fn a_second_service_cannot_take_a_held_path_but_can_take_a_stale_socket() {
     );
 
     // A service that died without cleaning up leaves a file nobody holds.
-    let stale = dir.0.join("stale.sock");
+    let stale = dir.path().join("stale.sock");
     drop(UnixListener::bind(&stale).expect("bind"));
     let server = SocketServer::bind(&stale, running.handle()).expect("rebind");
     drop(server);
@@ -615,7 +588,7 @@ fn a_second_service_cannot_take_a_held_path_but_can_take_a_stale_socket() {
 #[test]
 fn a_socket_in_a_directory_others_can_enter_is_refused() {
     let dir = TempDir::new();
-    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).expect("loosen");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).expect("loosen");
     let link = FakeLink::new();
     let config = Config {
         device_id: Some(DEVICE_ID),
@@ -627,17 +600,17 @@ fn a_socket_in_a_directory_others_can_enter_is_refused() {
         refused.map(|e| e.kind()),
         Some(std::io::ErrorKind::PermissionDenied)
     );
-    assert!(ensure_private_dir(&dir.0).is_err());
+    assert!(ensure_private_dir(dir.path()).is_err());
     running.stop();
 }
 
 #[test]
 fn the_socket_directory_is_made_private_under_a_base() {
     let base = TempDir::new();
-    let dir = socket_dir_in(&base.0).expect("dir");
+    let dir = socket_dir_in(base.path()).expect("dir");
     let mode = fs::metadata(&dir).expect("exists").permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
-    assert_eq!(socket_dir_in(&base.0).expect("again"), dir);
+    assert_eq!(socket_dir_in(base.path()).expect("again"), dir);
 }
 
 #[test]
@@ -1118,7 +1091,7 @@ fn a_server_for_one_process_refuses_every_other() {
     let ours = std::process::id();
 
     // Not this process: the connection is closed before any hello.
-    let other = dir.0.join("o.sock");
+    let other = dir.path().join("o.sock");
     let server = SocketServer::bind_only(&other, running.handle(), Some(ours + 1)).expect("bind");
     let mut stream = UnixStream::connect(&other).expect("connect");
     bound_reads(&stream);
@@ -1127,7 +1100,7 @@ fn a_server_for_one_process_refuses_every_other() {
     drop(server);
 
     // This process: served.
-    let own = dir.0.join("p.sock");
+    let own = dir.path().join("p.sock");
     let _server = SocketServer::bind_only(&own, running.handle(), Some(ours)).expect("bind");
     let _joined = join(&own);
     running.stop();

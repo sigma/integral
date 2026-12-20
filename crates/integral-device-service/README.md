@@ -31,7 +31,8 @@ independent of it.
   message resets liveness, which means other traffic on a shared RTP-MIDI
   session can mask a power cycle; down after `ProbeTiming::max_missed`
   unanswered probes, which wait out the SysEx spacing),
-  and, behind the `test-util` feature, `FakeLink`. `matching_pairs` and `port_named` find
+  and, behind the `test-util` feature, `FakeLink` (and `TempDir`, a short-path
+  directory for test sockets). `matching_pairs` and `port_named` find
   ports by name.
 - Launch (Unix only): `ServiceArgs` (clap) is the service's flags, and
   `ServiceArgs::run(LinkConfig)` runs it until killed: the entry point the

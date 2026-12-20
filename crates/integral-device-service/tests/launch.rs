@@ -2,13 +2,8 @@
 
 #![cfg(unix)]
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use clap::Parser;
-use integral_device_service::{
-    LaunchError, LinkConfig, ServiceArgs, SocketServer, ensure_private_dir, socket_path_in,
-};
+use integral_device_service::{LaunchError, LinkConfig, ServiceArgs, SocketServer, TempDir};
 
 #[derive(Parser)]
 struct Cli {
@@ -18,9 +13,8 @@ struct Cli {
 
 #[test]
 fn a_second_service_stops_before_opening_the_link() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("launch{}", std::process::id()));
-    ensure_private_dir(&dir).expect("private temp dir");
-    let path: PathBuf = socket_path_in(&dir);
+    let dir = TempDir::new();
+    let path = dir.socket();
     let _first = SocketServer::claim(&path).expect("the first service claims the path");
 
     // An rtp link with no port fails as soon as it is opened, so reaching the
@@ -43,5 +37,4 @@ fn a_second_service_stops_before_opening_the_link() {
         "got {err}"
     );
     assert!(err.to_string().contains(&path.display().to_string()));
-    let _ = fs::remove_dir_all(&dir);
 }
