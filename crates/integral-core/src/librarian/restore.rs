@@ -291,7 +291,8 @@ impl BackupRestore {
     }
 
     /// The host's timeout elapsed: fail the read in flight, or send the
-    /// unconfirmed write request again, up to [`COMMIT_TRIES`] times.
+    /// unconfirmed write request again, up to [`COMMIT_TRIES`] times. After
+    /// a confirmed commit, stop waiting for its later tries.
     ///
     /// [`COMMIT_TRIES`]: super::import::COMMIT_TRIES
     pub fn on_timeout(&mut self) {

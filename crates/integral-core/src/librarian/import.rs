@@ -31,7 +31,12 @@
 //!    Temporary Studio Set). After direct DT1s a write request can go
 //!    unanswered, so an unconfirmed one is sent again after
 //!    [`WRITE_TIMEOUT_MS`], up to [`COMMIT_TRIES`] times. No entry is
-//!    stored before "write finished".
+//!    stored before "write finished". A resent request may still be pending
+//!    when an earlier one is answered, and could then store the restored
+//!    snapshot over the slot that carried the commit. So after the first
+//!    "write finished" the session sends nothing until it has drained one
+//!    more for each later try, or until [`WRITE_TIMEOUT_MS`] passes without
+//!    one, which is not an error.
 //! 4. **Restores** the snapshot by DT1: Studio Set blocks first (their
 //!    Bank Selects reload the Parts' tones), then the tones over them.
 //!
@@ -204,6 +209,13 @@ struct Batch {
     tries: u32,
 }
 
+/// A commit confirmed while later write requests may still be pending.
+struct Drain {
+    write: Write,
+    /// "Write finished" replies still expected.
+    outstanding: u32,
+}
+
 /// Stores a [`Pack`] into User memory. Pure: the host does the I/O.
 pub struct PackImport {
     device_id: u8,
@@ -222,6 +234,8 @@ pub struct PackImport {
     init: Option<Initialization>,
     /// Whether the current job's write request awaits "write finished".
     awaiting_write: bool,
+    /// The resent write requests still awaited after the commit.
+    drain: Option<Drain>,
     /// The snapshot read in flight; `tones` once Part tones are read.
     reader: Option<(BlockReader, bool)>,
     /// Blocks read, in restore order; `None` when nothing is borrowed.
@@ -441,6 +455,7 @@ impl PackImport {
             current: None,
             init: None,
             awaiting_write: false,
+            drain: None,
             reader: borrows.then(|| (BlockReader::new(device_id, blocks), false)),
             snapshot: borrows.then(Vec::new),
             error: None,
@@ -538,7 +553,7 @@ impl PackImport {
                     }
                 }
             }
-            if self.awaiting_write {
+            if self.awaiting_write || self.drain.is_some() {
                 return ImportAction::AwaitWrite {
                     timeout_ms: WRITE_TIMEOUT_MS,
                 };
@@ -607,24 +622,38 @@ impl PackImport {
     }
 
     /// Feed an incoming DT1 while awaiting an Init or a write. Returns
-    /// `true` if it was the awaited "Init finished" or "write finished".
+    /// `true` if it was an awaited "Init finished" or "write finished".
     pub fn on_write_reply(&mut self, address: &Address, data: &[u8]) -> bool {
         if let Some(init) = &mut self.init {
             return init.on_reply(address, data);
         }
-        let Some((entry, _, Some((target, source)))) = self.current else {
+        let finishes = |(target, source): Write| {
+            parse_write_reply(address, data).is_some_and(|r| {
+                r.phase == WritePhase::Finished && r.target == target && r.source == source
+            })
+        };
+        if let Some(drain) = &mut self.drain {
+            let finished = finishes(drain.write);
+            if finished {
+                drain.outstanding -= 1;
+                if drain.outstanding == 0 {
+                    self.drain = None;
+                }
+            }
+            return finished;
+        }
+        let Some((entry, _, Some(write))) = self.current else {
             return false;
         };
-        let finished = self.awaiting_write
-            && parse_write_reply(address, data).is_some_and(|r| {
-                r.phase == WritePhase::Finished && r.target == target && r.source == source
-            });
+        let finished = self.awaiting_write && finishes(write);
         if finished {
             self.statuses[entry] = EntryStatus::Stored;
             if let Some(batch) = self.batch.take() {
                 for e in batch.written {
                     self.statuses[e] = EntryStatus::Stored;
                 }
+                let outstanding = batch.tries - 1;
+                self.drain = (outstanding > 0).then_some(Drain { write, outstanding });
             }
             self.current = None;
             self.awaiting_write = false;
@@ -633,8 +662,9 @@ impl PackImport {
     }
 
     /// The host's timeout elapsed: stop waiting for the current snapshot
-    /// block, send a batch's unconfirmed write request again, or give up on
-    /// the awaited Init or write and stop.
+    /// block, send a batch's unconfirmed write request again, stop waiting
+    /// for a confirmed commit's later tries, or give up on the awaited Init
+    /// or write and stop.
     pub fn on_timeout(&mut self) {
         if let Some((reader, _)) = &mut self.reader {
             reader.on_timeout();
@@ -645,6 +675,8 @@ impl PackImport {
                 self.init = None;
                 self.fail_current();
             }
+        } else if self.drain.is_some() {
+            self.drain = None;
         } else if self.awaiting_write
             && self
                 .batch
@@ -1438,6 +1470,110 @@ mod tests {
         assert_eq!(device.writes().len(), COMMIT_TRIES as usize);
         assert!(device.committed.is_empty());
         assert!(device.restored(&before));
+    }
+
+    /// A batch with one tone whose commit is answered only after `tries`
+    /// write requests were sent: that first "write finished" has arrived.
+    fn answered_after(tries: usize) -> (Device, PackImport) {
+        let pack = Pack {
+            entries: vec![entry(SNS, "Tone", 1)],
+        };
+        let mut plan = plan_import(&pack, Origin::Sound, &[], None);
+        plan.assign(0, 9).unwrap();
+        let mut device = Device::new();
+        device.unanswered = tries - 1;
+        let mut import = PackImport::new(0x10, &pack, &plan, PART, false).unwrap();
+        while device.writes().len() < tries {
+            assert!(device.step(&mut import).is_none());
+        }
+        assert!(matches!(
+            import.next_action(),
+            ImportAction::AwaitWrite { .. }
+        ));
+        assert!(finish_write(&device, &mut import));
+        (device, import)
+    }
+
+    /// Feed "write finished" for the last write requested.
+    fn finish_write(device: &Device, import: &mut PackImport) -> bool {
+        let (t, s) = *device.writes().last().expect("a write was requested");
+        let src = match s {
+            WriteSource::StudioSet => 0x7F,
+            WriteSource::Part(p) => p,
+        };
+        import.on_write_reply(&WRITE_FINISHED_ADDR, &[0, 0, 0, t.msb, t.lsb, t.pc, src])
+    }
+
+    /// The import still awaits a "write finished": it sends nothing.
+    fn assert_draining(import: &mut PackImport) {
+        assert_eq!(
+            import.next_action(),
+            ImportAction::AwaitWrite {
+                timeout_ms: WRITE_TIMEOUT_MS
+            }
+        );
+        assert_eq!(import.progress(), [EntryStatus::Stored]);
+    }
+
+    /// The import restores the snapshot and ends with its entry stored.
+    fn assert_restores(mut device: Device, mut import: PackImport) {
+        let events = device.events.len();
+        let report = device.run(&mut import);
+        assert!(matches!(device.events[events], Event::Dt1(..)));
+        assert_eq!(report.statuses, [EntryStatus::Stored]);
+        assert_eq!(report.error, None);
+        assert!(device.restored(&Device::new().mem));
+    }
+
+    #[test]
+    fn a_resent_commit_is_drained_before_the_restore() {
+        let (device, mut import) = answered_after(2);
+        assert_draining(&mut import);
+        assert!(finish_write(&device, &mut import));
+        assert_restores(device, import);
+    }
+
+    #[test]
+    fn a_drain_that_times_out_restores_without_error() {
+        let (device, mut import) = answered_after(2);
+        assert_draining(&mut import);
+        import.on_timeout();
+        assert!(!finish_write(&device, &mut import), "too late");
+        assert_restores(device, import);
+    }
+
+    #[test]
+    fn a_drain_awaits_every_later_try() {
+        let (device, mut import) = answered_after(3);
+        assert_draining(&mut import);
+        assert!(finish_write(&device, &mut import));
+        assert_draining(&mut import);
+        assert!(finish_write(&device, &mut import));
+        assert_restores(device, import);
+    }
+
+    #[test]
+    fn a_drain_times_out_after_its_last_reply() {
+        let (device, mut import) = answered_after(3);
+        assert!(finish_write(&device, &mut import));
+        assert_draining(&mut import);
+        import.on_timeout();
+        assert_restores(device, import);
+    }
+
+    #[test]
+    fn a_commit_confirmed_on_its_first_try_restores_at_once() {
+        let (device, import) = answered_after(1);
+        assert_restores(device, import);
+    }
+
+    #[test]
+    fn cancel_during_the_drain_still_waits_for_it() {
+        let (device, mut import) = answered_after(2);
+        import.cancel();
+        assert_draining(&mut import);
+        assert!(finish_write(&device, &mut import));
+        assert_restores(device, import);
     }
 
     /// The events after the snapshot reads.
